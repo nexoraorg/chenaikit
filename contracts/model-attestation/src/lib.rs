@@ -539,4 +539,68 @@ mod test {
             assert_eq!(fields.get_unchecked(index as u32), Symbol::new(&env, name));
         }
     }
+
+    #[test]
+    fn ping_returns_true() {
+        let env = Env::default();
+        let contract_id = env.register(Contract, ());
+        let client = ContractClient::new(&env, &contract_id);
+        assert!(client.ping());
+    }
+
+    #[test]
+    fn reinitialize_rejected_without_replacing_admin() {
+        let env = Env::default();
+        let (admin, stranger, client) = setup(&env);
+        let id = record_id(&env, "model-reinit");
+
+        assert_eq!(
+            client.try_initialize(&stranger),
+            Err(Ok(Error::AlreadyInitialized))
+        );
+        assert_eq!(
+            client.try_create_attestation(&stranger, &id, &hash(&env, 1)),
+            Err(Ok(Error::Unauthorized))
+        );
+        let created = client.create_attestation(&admin, &id, &hash(&env, 1));
+        assert_eq!(created.version, 1);
+    }
+
+    #[test]
+    fn reject_update_and_invalidate_before_initialize() {
+        let env = Env::default();
+        let contract_id = env.register(Contract, ());
+        let client = ContractClient::new(&env, &contract_id);
+        let caller = Address::generate(&env);
+        env.mock_all_auths();
+        let id = record_id(&env, "uninit");
+
+        assert_eq!(
+            client.try_update_attestation(&caller, &id, &hash(&env, 2), &1),
+            Err(Ok(Error::NotInitialized))
+        );
+        assert_eq!(
+            client.try_invalidate_attestation(&caller, &id, &1),
+            Err(Ok(Error::NotInitialized))
+        );
+    }
+
+    #[test]
+    fn privileged_operations_record_admin_auth() {
+        let env = Env::default();
+        let (admin, _, client) = setup(&env);
+        let id = record_id(&env, "model-auth");
+
+        client.create_attestation(&admin, &id, &hash(&env, 1));
+        assert_eq!(env.auths().len(), 1);
+        assert_eq!(env.auths()[0].0, admin);
+
+        client.update_attestation(&admin, &id, &hash(&env, 2), &1);
+        assert_eq!(env.auths().len(), 1);
+        assert_eq!(env.auths()[0].0, admin);
+
+        client.invalidate_attestation(&admin, &id, &2);
+        assert_eq!(env.auths().len(), 1);
+        assert_eq!(env.auths()[0].0, admin);
+    }
 }

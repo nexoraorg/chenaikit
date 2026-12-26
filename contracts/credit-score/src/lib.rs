@@ -406,4 +406,106 @@ mod test {
         let env = Env::default();
         assert_eq!(Contract::validate_score(&env, 100), Ok(()));
     }
+
+    #[test]
+    fn record_score_boundary_values_accepted() {
+        let env = Env::default();
+        let (_, scorer, _, client) = setup(&env);
+        let min_subject = Address::generate(&env);
+        let max_subject = Address::generate(&env);
+
+        let min_record = client.record_score(&scorer, &min_subject, &0, &factors(&env));
+        let max_record = client.record_score(&scorer, &max_subject, &MAX_SCORE, &factors(&env));
+
+        assert_eq!(min_record.value, 0);
+        assert_eq!(max_record.value, MAX_SCORE);
+        assert_eq!(client.get_score(&min_subject), Some(min_record));
+        assert_eq!(client.get_score(&max_subject), Some(max_record));
+    }
+
+    #[test]
+    fn record_score_above_max_rejected_without_write() {
+        let env = Env::default();
+        let (_, scorer, _, client) = setup(&env);
+        let subject = Address::generate(&env);
+
+        assert_eq!(
+            client.try_record_score(&scorer, &subject, &(MAX_SCORE + 1), &factors(&env)),
+            Err(Ok(Error::InvalidScore))
+        );
+        assert!(client.get_score(&subject).is_none());
+    }
+
+    #[test]
+    fn duplicate_record_score_rejected_preserving_existing() {
+        let env = Env::default();
+        let (_, scorer, _, client) = setup(&env);
+        let subject = Address::generate(&env);
+
+        let original = client.record_score(&scorer, &subject, &720, &factors(&env));
+        assert_eq!(
+            client.try_record_score(&scorer, &subject, &850, &factors(&env)),
+            Err(Ok(Error::AlreadyExists))
+        );
+        assert_eq!(client.get_score(&subject), Some(original));
+    }
+
+    #[test]
+    fn update_score_invalid_or_missing_rejected_preserving_state() {
+        let env = Env::default();
+        let (_, scorer, _, client) = setup(&env);
+        let missing = Address::generate(&env);
+        let subject = Address::generate(&env);
+
+        assert_eq!(
+            client.try_update_score(&scorer, &missing, &500, &factors(&env)),
+            Err(Ok(Error::NotFound))
+        );
+        assert!(client.get_score(&missing).is_none());
+
+        let original = client.record_score(&scorer, &subject, &650, &factors(&env));
+        assert_eq!(
+            client.try_update_score(&scorer, &subject, &(MAX_SCORE + 1), &factors(&env)),
+            Err(Ok(Error::InvalidScore))
+        );
+        assert_eq!(client.get_score(&subject), Some(original));
+    }
+
+    #[test]
+    fn clear_score_missing_or_repeated_rejected() {
+        let env = Env::default();
+        let (admin, scorer, _, client) = setup(&env);
+        let subject = Address::generate(&env);
+
+        assert_eq!(
+            client.try_clear_score(&admin, &subject),
+            Err(Ok(Error::NotFound))
+        );
+
+        client.record_score(&scorer, &subject, &600, &factors(&env));
+        client.clear_score(&admin, &subject);
+        assert_eq!(
+            client.try_clear_score(&admin, &subject),
+            Err(Ok(Error::NotFound))
+        );
+    }
+
+    #[test]
+    fn privileged_operations_require_caller_auth() {
+        let env = Env::default();
+        let (admin, scorer, _, client) = setup(&env);
+        let subject = Address::generate(&env);
+
+        client.record_score(&scorer, &subject, &710, &factors(&env));
+        assert_eq!(env.auths().len(), 1);
+        assert_eq!(env.auths()[0].0, scorer);
+
+        client.update_score(&scorer, &subject, &730, &factors(&env));
+        assert_eq!(env.auths().len(), 1);
+        assert_eq!(env.auths()[0].0, scorer);
+
+        client.clear_score(&admin, &subject);
+        assert_eq!(env.auths().len(), 1);
+        assert_eq!(env.auths()[0].0, admin);
+    }
 }
