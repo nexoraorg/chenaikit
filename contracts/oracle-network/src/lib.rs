@@ -467,4 +467,95 @@ mod test {
             Err(Ok(Error::ConflictingSources))
         );
     }
+
+    #[test]
+    fn reinitialize_and_uninitialized_register_source_rejected() {
+        let env = Env::default();
+        let contract_id = env.register(Contract, ());
+        let client = ContractClient::new(&env, &contract_id);
+        let admin = Address::generate(&env);
+        let stranger = Address::generate(&env);
+        let source = Address::generate(&env);
+        env.mock_all_auths();
+
+        assert_eq!(
+            client.try_register_source(&admin, &source),
+            Err(Ok(Error::NotInitialized))
+        );
+
+        client.initialize(&admin);
+        assert_eq!(env.auths()[0].0, admin);
+
+        assert_eq!(
+            client.try_initialize(&stranger),
+            Err(Ok(Error::AlreadyInitialized))
+        );
+    }
+
+    #[test]
+    fn unauthorized_and_duplicate_source_registration_rejected() {
+        let env = Env::default();
+        let (admin, client) = setup(&env);
+        let stranger = Address::generate(&env);
+        let source = Address::generate(&env);
+
+        assert_eq!(
+            client.try_register_source(&stranger, &source),
+            Err(Ok(Error::Unauthorized))
+        );
+
+        client.register_source(&admin, &source);
+        assert_eq!(env.auths()[0].0, admin);
+
+        assert_eq!(
+            client.try_register_source(&admin, &source),
+            Err(Ok(Error::AlreadyRegistered))
+        );
+    }
+
+    #[test]
+    fn resubmitting_same_source_updates_reading_without_inflating_quorum() {
+        let env = Env::default();
+        let (admin, client) = setup(&env);
+        let source = Address::generate(&env);
+        client.register_source(&admin, &source);
+        let id = feed(&env);
+
+        set_time(&env, 5_000);
+        client.submit_reading(&source, &id, &100, &4_900);
+        assert_eq!(env.auths()[0].0, source);
+        client.submit_reading(&source, &id, &105, &4_950);
+
+        let stored = client.get_reading(&id, &source).unwrap();
+        assert_eq!(stored.value, 105);
+        assert_eq!(stored.observed_at, 4_950);
+
+        // One source submitting twice must still fail MIN_FRESH_SOURCES quorum.
+        assert_eq!(
+            client.try_aggregate(&id),
+            Err(Ok(Error::InsufficientSources))
+        );
+    }
+
+    #[test]
+    fn zero_median_accepts_exact_agreement_and_rejects_deviation() {
+        let env = Env::default();
+        let (admin, client) = setup(&env);
+        let (a, b) = register_pair(&env, &admin, &client);
+        let id = feed(&env);
+
+        set_time(&env, 5_000);
+        client.submit_reading(&a, &id, &0, &4_950);
+        client.submit_reading(&b, &id, &0, &4_960);
+
+        let quote = client.aggregate(&id);
+        assert_eq!(quote.value, 0);
+        assert_eq!(quote.source_count, 2);
+
+        client.submit_reading(&b, &id, &1, &4_970);
+        assert_eq!(
+            client.try_aggregate(&id),
+            Err(Ok(Error::ConflictingSources))
+        );
+    }
 }

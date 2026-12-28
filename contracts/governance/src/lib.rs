@@ -51,7 +51,7 @@ impl GovernanceContract {
     pub fn create_proposal(env: Env, proposer: Address, description: String, end_time: u64) -> u64 {
         proposer.require_auth();
 
-        if description.len() == 0 {
+        if description.is_empty() {
             panic!("invalid proposal: description cannot be empty");
         }
 
@@ -268,6 +268,125 @@ mod test {
         client.init(&admin);
         env.ledger().with_mut(|li| li.timestamp = 1000);
         let pid = client.create_proposal(&proposer, &String::from_str(&env, "Prop"), &2000);
+        client.finalize(&admin, &pid);
+    }
+
+    #[test]
+    fn test_governance_state_transitions_and_auth() {
+        let env = Env::default();
+        let admin = Address::generate(&env);
+        let voter1 = Address::generate(&env);
+        let voter2 = Address::generate(&env);
+        let proposer = Address::generate(&env);
+
+        let contract_id = env.register(GovernanceContract, ());
+        let client = GovernanceContractClient::new(&env, &contract_id);
+        env.mock_all_auths();
+        env.ledger().with_mut(|li| li.timestamp = 1000);
+
+        client.init(&admin);
+        assert_eq!(env.auths()[0].0, admin);
+
+        client.add_voter(&admin, &voter1);
+        assert_eq!(env.auths()[0].0, admin);
+        client.add_voter(&admin, &voter2);
+
+        let pid = client.create_proposal(&proposer, &String::from_str(&env, "Upgrade"), &2000);
+        assert_eq!(env.auths()[0].0, proposer);
+
+        client.vote(&voter1, &pid, &true);
+        assert_eq!(env.auths()[0].0, voter1);
+        client.vote(&voter2, &pid, &false);
+        assert_eq!(env.auths()[0].0, voter2);
+
+        env.ledger().with_mut(|li| li.timestamp = 2000);
+        client.finalize(&proposer, &pid);
+        assert_eq!(env.auths()[0].0, proposer);
+
+        let stored: Proposal = env.as_contract(&contract_id, || {
+            env.storage()
+                .persistent()
+                .get(&DataKey::Proposal(pid))
+                .unwrap()
+        });
+        assert_eq!(stored.yes_votes, 1);
+        assert_eq!(stored.no_votes, 1);
+        assert!(stored.finalized);
+    }
+
+    #[test]
+    #[should_panic(expected = "already initialized")]
+    fn test_reinitialize_panics() {
+        let env = Env::default();
+        let admin = Address::generate(&env);
+        let other = Address::generate(&env);
+        let contract_id = env.register(GovernanceContract, ());
+        let client = GovernanceContractClient::new(&env, &contract_id);
+        env.mock_all_auths();
+        client.init(&admin);
+        client.init(&other);
+    }
+
+    #[test]
+    #[should_panic(expected = "only admin can add voters")]
+    fn test_non_admin_add_voter_panics() {
+        let env = Env::default();
+        let admin = Address::generate(&env);
+        let stranger = Address::generate(&env);
+        let voter = Address::generate(&env);
+        let contract_id = env.register(GovernanceContract, ());
+        let client = GovernanceContractClient::new(&env, &contract_id);
+        env.mock_all_auths();
+        client.init(&admin);
+        client.add_voter(&stranger, &voter);
+    }
+
+    #[test]
+    #[should_panic(expected = "invalid proposal: end_time must be in the future")]
+    fn test_invalid_proposal_equal_end_time() {
+        let env = Env::default();
+        let admin = Address::generate(&env);
+        let proposer = Address::generate(&env);
+        let contract_id = env.register(GovernanceContract, ());
+        let client = GovernanceContractClient::new(&env, &contract_id);
+        env.mock_all_auths();
+        client.init(&admin);
+        env.ledger().with_mut(|li| li.timestamp = 1000);
+        client.create_proposal(&proposer, &String::from_str(&env, "Boundary"), &1000);
+    }
+
+    #[test]
+    #[should_panic(expected = "voting is closed")]
+    fn test_vote_after_window_closed_panics() {
+        let env = Env::default();
+        let admin = Address::generate(&env);
+        let proposer = Address::generate(&env);
+        let voter = Address::generate(&env);
+        let contract_id = env.register(GovernanceContract, ());
+        let client = GovernanceContractClient::new(&env, &contract_id);
+        env.mock_all_auths();
+        client.init(&admin);
+        client.add_voter(&admin, &voter);
+        env.ledger().with_mut(|li| li.timestamp = 1000);
+        let pid = client.create_proposal(&proposer, &String::from_str(&env, "Prop"), &2000);
+        env.ledger().with_mut(|li| li.timestamp = 2000);
+        client.vote(&voter, &pid, &true);
+    }
+
+    #[test]
+    #[should_panic(expected = "already finalized")]
+    fn test_duplicate_finalize_panics() {
+        let env = Env::default();
+        let admin = Address::generate(&env);
+        let proposer = Address::generate(&env);
+        let contract_id = env.register(GovernanceContract, ());
+        let client = GovernanceContractClient::new(&env, &contract_id);
+        env.mock_all_auths();
+        client.init(&admin);
+        env.ledger().with_mut(|li| li.timestamp = 1000);
+        let pid = client.create_proposal(&proposer, &String::from_str(&env, "Prop"), &2000);
+        env.ledger().with_mut(|li| li.timestamp = 2001);
+        client.finalize(&admin, &pid);
         client.finalize(&admin, &pid);
     }
 }
